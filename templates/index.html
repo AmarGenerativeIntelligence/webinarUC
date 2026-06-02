@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Calculadora de Resistencia de Vigas 3D</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a2230;
+      --panel-2: #222d3d;
+      --accent: #4fc3f7;
+      --ok: #4caf50;
+      --fail: #ef5350;
+      --text: #e6edf3;
+      --muted: #8b98a9;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      overflow: hidden;
+    }
+    /* Panel de controles */
+    #panel {
+      width: 360px;
+      min-width: 360px;
+      background: var(--panel);
+      padding: 22px;
+      overflow-y: auto;
+      border-right: 1px solid #2a3647;
+    }
+    h1 { font-size: 18px; margin-bottom: 4px; color: var(--accent); }
+    .sub { font-size: 12px; color: var(--muted); margin-bottom: 18px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 5px; }
+    input, select {
+      width: 100%;
+      padding: 9px 10px;
+      background: var(--panel-2);
+      border: 1px solid #33415a;
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 14px;
+    }
+    input:focus, select:focus { outline: none; border-color: var(--accent); }
+    .row { display: flex; gap: 10px; }
+    .row > div { flex: 1; }
+    button {
+      width: 100%;
+      margin-top: 18px;
+      padding: 12px;
+      background: var(--accent);
+      color: #00222e;
+      border: none;
+      border-radius: 6px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { filter: brightness(1.1); }
+
+    /* Visualización 3D */
+    #viewer { flex: 1; position: relative; }
+    #canvas-wrap { width: 100%; height: 100%; }
+    #hint {
+      position: absolute; top: 14px; left: 14px;
+      font-size: 12px; color: var(--muted);
+      background: rgba(0,0,0,.35); padding: 6px 10px; border-radius: 6px;
+    }
+
+    /* Resultados */
+    #resultados { margin-top: 22px; }
+    .badge {
+      display: inline-block; padding: 6px 12px; border-radius: 20px;
+      font-weight: 700; font-size: 13px; margin-bottom: 12px;
+    }
+    .badge.ok { background: rgba(76,175,80,.18); color: var(--ok); }
+    .badge.fail { background: rgba(239,83,80,.18); color: var(--fail); }
+    .res-item {
+      display: flex; justify-content: space-between;
+      padding: 7px 0; border-bottom: 1px solid #2a3647; font-size: 13px;
+    }
+    .res-item span:first-child { color: var(--muted); }
+    .res-item span:last-child { font-weight: 600; }
+    .bar-wrap { margin-top: 10px; height: 10px; background: var(--panel-2); border-radius: 5px; overflow: hidden; }
+    .bar { height: 100%; transition: width .4s ease; }
+    .error { color: var(--fail); font-size: 13px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div id="panel">
+    <h1>Resistencia de Vigas</h1>
+    <div class="sub">Viga biapoyada · flexión simple (Euler-Bernoulli)</div>
+
+    <label>Material</label>
+    <select id="material">
+      {% for clave, m in materiales.items() %}
+      <option value="{{ clave }}">{{ m.nombre }} (fy={{ m.fy }} MPa)</option>
+      {% endfor %}
+    </select>
+
+    <label>Longitud L [m]</label>
+    <input id="L" type="number" value="4" step="0.1" min="0.1" />
+
+    <div class="row">
+      <div>
+        <label>Ancho b [mm]</label>
+        <input id="b" type="number" value="100" step="1" min="1" />
+      </div>
+      <div>
+        <label>Canto h [mm]</label>
+        <input id="h" type="number" value="200" step="1" min="1" />
+      </div>
+    </div>
+
+    <label>Tipo de carga</label>
+    <select id="tipo_carga">
+      <option value="puntual">Puntual centrada</option>
+      <option value="distribuida">Uniformemente distribuida</option>
+    </select>
+
+    <div class="row">
+      <div>
+        <label>Carga [kg]</label>
+        <input id="carga" type="number" value="2000" step="10" min="0" />
+      </div>
+      <div>
+        <label>Factor seguridad</label>
+        <input id="factor_seguridad" type="number" value="1.5" step="0.1" min="1" />
+      </div>
+    </div>
+
+    <button id="calcular">Calcular resistencia</button>
+
+    <div id="resultados"></div>
+  </div>
+
+  <div id="viewer">
+    <div id="hint">🖱️ Arrastra para rotar · rueda para zoom · clic derecho para mover</div>
+    <div id="canvas-wrap"></div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // ---------- Escena 3D ----------
+    const wrap = document.getElementById('canvas-wrap');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0f1419);
+
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+    camera.position.set(5, 4, 7);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    wrap.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+
+    // Luces
+    scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+    const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+    dir.position.set(6, 10, 6);
+    scene.add(dir);
+
+    // Rejilla de referencia
+    const grid = new THREE.GridHelper(14, 14, 0x33415a, 0x222d3d);
+    grid.position.y = -1.2;
+    scene.add(grid);
+
+    // Grupo de la viga
+    let beamGroup = new THREE.Group();
+    scene.add(beamGroup);
+
+    // Escala visual: 1 m -> 1 unidad (la longitud), sección en metros también.
+    function construirViga(L, b_mm, h_mm, color, flechaRel) {
+      scene.remove(beamGroup);
+      beamGroup = new THREE.Group();
+
+      const longitud = Math.max(1, Math.min(L, 10));      // longitud visual acotada
+      const ancho = Math.max(0.05, (b_mm / 1000) * 2);     // ligeramente exagerado
+      const alto = Math.max(0.05, (h_mm / 1000) * 2);
+
+      const geo = new THREE.BoxGeometry(longitud, alto, ancho, 60, 1, 1);
+      // Deformación (flexión) aproximada: parábola en el eje X.
+      const pos = geo.attributes.position;
+      const f = Math.min(flechaRel, 0.5) * 1.2; // flecha relativa visual
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const t = x / (longitud / 2);            // -1..1
+        const caida = -f * (1 - t * t);          // parábola, máx en el centro
+        pos.setY(i, pos.getY(i) + caida);
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+
+      const mat = new THREE.MeshPhongMaterial({ color, shininess: 60 });
+      const viga = new THREE.Mesh(geo, mat);
+      beamGroup.add(viga);
+
+      // Aristas
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo),
+        new THREE.LineBasicMaterial({ color: 0xffffff, opacity: 0.25, transparent: true })
+      );
+      beamGroup.add(edges);
+
+      // Apoyos (prismas triangulares en los extremos)
+      const apoyoGeo = new THREE.ConeGeometry(0.25, 0.45, 4);
+      const apoyoMat = new THREE.MeshPhongMaterial({ color: 0x607d8b });
+      [-longitud / 2, longitud / 2].forEach((x) => {
+        const a = new THREE.Mesh(apoyoGeo, apoyoMat);
+        a.rotation.y = Math.PI / 4;
+        a.position.set(x, -alto / 2 - 0.22, 0);
+        beamGroup.add(a);
+      });
+
+      // Flecha de carga (en el centro, hacia abajo)
+      const arrow = new THREE.ArrowHelper(
+        new THREE.Vector3(0, -1, 0),
+        new THREE.Vector3(0, alto / 2 + 1.1, 0),
+        0.9, 0xffca28, 0.3, 0.2
+      );
+      beamGroup.add(arrow);
+
+      scene.add(beamGroup);
+    }
+
+    function resize() {
+      const w = wrap.clientWidth, h = wrap.clientHeight;
+      renderer.setSize(w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    window.addEventListener('resize', resize);
+
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    // Viga inicial neutra
+    construirViga(4, 100, 200, 0x4fc3f7, 0.05);
+    resize();
+    animate();
+
+    // ---------- Lógica de cálculo ----------
+    const $ = (id) => document.getElementById(id);
+
+    async function calcular() {
+      const payload = {
+        L: $('L').value,
+        b: $('b').value,
+        h: $('h').value,
+        material: $('material').value,
+        factor_seguridad: $('factor_seguridad').value,
+        tipo_carga: $('tipo_carga').value,
+        carga: $('carga').value,
+      };
+
+      const res = await fetch('/api/calcular', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      const out = $('resultados');
+
+      if (!res.ok) {
+        out.innerHTML = `<div class="error">⚠️ ${data.error}</div>`;
+        return;
+      }
+
+      const ratio = data.ratio_utilizacion;
+      const color = data.resiste ? 0x4caf50 : 0xef5350;
+      const flechaRel = Math.min(data.flecha_mm / (data.geometria.L * 1000), 0.5);
+      construirViga(data.geometria.L, data.geometria.b, data.geometria.h, color, flechaRel + 0.02);
+
+      const badge = data.resiste
+        ? `<div class="badge ok">✓ LA VIGA RESISTE</div>`
+        : `<div class="badge fail">✗ FALLO ESTRUCTURAL</div>`;
+
+      const barColor = data.resiste ? 'var(--ok)' : 'var(--fail)';
+      const barW = Math.min(ratio * 100, 100);
+
+      const f = (n, d = 2) => Number(n).toFixed(d);
+
+      out.innerHTML = `
+        ${badge}
+        <div class="res-item"><span>Material</span><span>${data.material}</span></div>
+        <div class="res-item"><span>Carga máx. admisible</span><span>${f(data.carga_max_kg, 0)} kg</span></div>
+        <div class="res-item"><span>Carga aplicada</span><span>${f(data.carga_aplicada_kg, 0)} kg</span></div>
+        <div class="res-item"><span>Momento flector máx.</span><span>${f(data.momento_flector_kNm)} kN·m</span></div>
+        <div class="res-item"><span>Tensión real</span><span>${f(data.tension_real_MPa)} MPa</span></div>
+        <div class="res-item"><span>Tensión admisible</span><span>${f(data.tension_admisible_MPa)} MPa</span></div>
+        <div class="res-item"><span>Flecha</span><span>${f(data.flecha_mm)} mm (límite ${f(data.flecha_limite_mm)} mm)</span></div>
+        <div class="res-item"><span>Aprovechamiento</span><span>${f(ratio * 100, 1)} %</span></div>
+        <div class="bar-wrap"><div class="bar" style="width:${barW}%;background:${barColor}"></div></div>
+      `;
+    }
+
+    $('calcular').addEventListener('click', calcular);
+    calcular(); // cálculo inicial
+  </script>
+</body>
+</html>
